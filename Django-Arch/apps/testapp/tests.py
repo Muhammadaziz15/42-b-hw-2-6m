@@ -1,6 +1,8 @@
 from django.test import TestCase
 from django.contrib import admin
 from django.urls import reverse
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
+from rest_framework.test import APITestCase
 from apps.testapp.admin import CustomUserAdmin
 from apps.testapp.models import CustomUser
 
@@ -108,4 +110,97 @@ class RolePermissionEndpointTests(TestCase):
             "user-dashboard",
             CustomUser.Role.USER,
             "Личный кабинет пользователя",
+        )
+
+
+class SimpleJWTEndpointTests(APITestCase):
+    def setUp(self):
+        self.user = CustomUser.objects.create_user(
+            email="jwt-user@example.com",
+            password="secure-test-password",
+            username="jwt-user",
+            role=CustomUser.Role.USER,
+        )
+
+    def test_token_obtain_returns_user_details(self):
+        response = self.client.post(
+            reverse("token-obtain-pair"),
+            {
+                "email": self.user.email,
+                "password": "secure-test-password",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {
+                key: response.data[key]
+                for key in ("id", "email", "username", "role")
+            },
+            {
+                "id": self.user.id,
+                "email": self.user.email,
+                "username": self.user.username,
+                "role": self.user.role,
+            },
+        )
+        self.assertIn("access", response.data)
+        self.assertIn("refresh", response.data)
+        access = AccessToken(response.data["access"])
+        refresh = RefreshToken(response.data["refresh"])
+        self.assertEqual(access["exp"] - access["iat"], 15 * 60)
+        self.assertEqual(refresh["exp"] - refresh["iat"], 7 * 24 * 60 * 60)
+
+    def test_logout_blacklists_refresh_token(self):
+        token_response = self.client.post(
+            reverse("token-obtain-pair"),
+            {
+                "email": self.user.email,
+                "password": "secure-test-password",
+            },
+        )
+        refresh = token_response.data["refresh"]
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {token_response.data['access']}"
+        )
+
+        logout_response = self.client.post(
+            reverse("logout"),
+            {"refresh": refresh},
+        )
+        refresh_response = self.client.post(
+            reverse("token-refresh"),
+            {"refresh": refresh},
+        )
+
+        self.assertEqual(
+            logout_response.status_code,
+            200,
+            logout_response.data,
+        )
+        self.assertEqual(refresh_response.status_code, 401)
+
+    def test_profile_stats_requires_authentication_and_returns_user_stats(self):
+        response = self.client.get(reverse("profile-stats"))
+        self.assertEqual(response.status_code, 403)
+
+        token_response = self.client.post(
+            reverse("token-obtain-pair"),
+            {
+                "email": self.user.email,
+                "password": "secure-test-password",
+            },
+        )
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {token_response.data['access']}"
+        )
+        response = self.client.get(reverse("profile-stats"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["email"], self.user.email)
+        self.assertEqual(response.data["role"], self.user.role)
+        self.assertFalse(response.data["is_staff"])
+        self.assertEqual(
+            response.data["date_joined"],
+            self.user.date_joined,
         )
