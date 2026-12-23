@@ -1,6 +1,8 @@
 from django.test import TestCase
 from django.contrib import admin
 from django.urls import reverse
+from unittest.mock import Mock, patch
+import requests
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 from rest_framework.test import APITestCase
 from apps.testapp.admin import CustomUserAdmin
@@ -204,3 +206,50 @@ class SimpleJWTEndpointTests(APITestCase):
             response.data["date_joined"],
             self.user.date_joined,
         )
+
+
+class GoogleAuthEndpointTests(APITestCase):
+    @patch("apps.testapp.services.requests.get")
+    @patch("apps.testapp.services.requests.post")
+    def test_google_auth_creates_user_and_returns_custom_jwt_claims(
+        self, mock_post, mock_get
+    ):
+        token_response = Mock()
+        token_response.json.return_value = {"access_token": "google-access-token"}
+        profile_response = Mock()
+        profile_response.json.return_value = {
+            "email": "google-user@example.com",
+            "name": "Google User",
+            "given_name": "Google",
+            "family_name": "User",
+        }
+        mock_post.return_value = token_response
+        mock_get.return_value = profile_response
+
+        response = self.client.post(
+            reverse("google-auth"),
+            {"code": "authorization-code"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["is_new_user"])
+        user = CustomUser.objects.get(email="google-user@example.com")
+        self.assertEqual(user.username, "google-user")
+        self.assertFalse(user.has_usable_password())
+        access = AccessToken(response.data["access"])
+        refresh = RefreshToken(response.data["refresh"])
+        for token in (access, refresh):
+            self.assertEqual(token["email"], user.email)
+            self.assertEqual(token["role"], user.role)
+
+    @patch("apps.testapp.services.requests.post")
+    def test_google_auth_rejects_google_token_exchange_error(self, mock_post):
+        mock_post.side_effect = requests.RequestException("Google unavailable")
+
+        response = self.client.post(
+            reverse("google-auth"),
+            {"code": "invalid-code"},
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(CustomUser.objects.count(), 0)

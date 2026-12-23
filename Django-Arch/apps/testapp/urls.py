@@ -1,6 +1,7 @@
 from django.urls import path
 from apps.testapp.views import (
     AdminPanelAPIView,
+    GoogleAuthView,
     LogoutView,
     ProfileStatsView,
     PublicDataView,
@@ -12,6 +13,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 
 
 urlpatterns = [
+    path('v1/auth/google/', GoogleAuthView.as_view(), name='google-auth'),
     path('token/', UserTokenObtainPairView.as_view(), name='token-obtain-pair'),
     path('token/refresh/', TokenRefreshView.as_view(), name='token-refresh'),
     path('logout/', LogoutView.as_view(), name='logout'),
